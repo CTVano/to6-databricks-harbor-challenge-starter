@@ -46,8 +46,7 @@ calculated contributions for that return and describe the main features and dire
 
 ## Groups A and B
 
-The share of each group's 2023 returns on the list, with counts, stated as a result that needs a
-reason.
+For each group, report selected / eligible closed-result returns in the 2023 holdout, its rate, and the gap in percentage points. Explain what the comparison tells the examiner and what remains unknown.
 
 ## Two tasks: trained model or prompting
 

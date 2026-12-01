@@ -113,6 +113,14 @@ Work toward these connected outcomes. Choose the implementation yourself.
    labelled data the group has, the cost, and the harm a letter sent to the wrong team would do,
    and say who checks the output.
 
+### Guide for outcomes 5 and 6
+
+For the first return on your final list, use the supplied `pushes` cell. A positive contribution moves the model output up from its reference value, and a negative contribution moves it down. The table is ordered by absolute contribution. Use its feature names, directions and printed units to explain the main influences in plain language. An examiner still decides whether to open a case.
+
+For each group, use the chosen candidate’s final flags on the same eligible 2023 holdout used in outcome 4. Divide the number selected in that group by the number of closed-result returns scored in that group. Show both counts, each rate, and the gap in percentage points (higher rate minus lower). The comparison alone cannot tell Harbor what caused a difference.
+
+For each task in outcome 6, ask what labelled examples Harbor has, what it would cost to build and run each approach, and what happens if an output is wrong. Identify the person who could catch the error. Apply the course’s data-handling rules when considering a prompt. Make your own choice for each task.
+
 **The decisions are yours.** Which error costs more for this group, which candidate and threshold
 follow from it, and which columns the model may learn from are judgments the group asks of you,
 not of a tool. An AI tool may help you build and check the work; the reasons you give must be your own.

@@ -95,10 +95,14 @@ def export_candidate_runs(first_run_id, second_run_id):
 # MAGIC %md
 # MAGIC ## 5. Make the list defensible
 # MAGIC See CHALLENGE.md, outcome 5, and rules 3 and 8.
-# MAGIC The given cell below shows Thursday's pushes for one return, for either model type: call
+# MAGIC The given cell below shows each feature’s contribution for one return, for either model type: call
 # MAGIC `pushes(model, X_train, X_return)` with your chosen model (or its pipeline), the training rows
 # MAGIC it learned from, and a one-row table for the return. Read the unit it prints before you
 # MAGIC write a number: a logistic regression's pushes are in log-odds, a tree's in score.
+# MAGIC
+# MAGIC For example, if your 2024 feature table is indexed by return ID, take the top return
+# MAGIC from your final list and pass `X_2024.loc[[top_return_id], X_train.columns]` as the one-row
+# MAGIC input. Use the same feature columns and order as during training.
 # MAGIC
 # MAGIC SHAP comes from the `%pip install shap` cell at the top. Each call prints a line that starts
 # MAGIC "Background dataset has … Subsampling to 100": it is normal.
