@@ -157,6 +157,16 @@ evaluation or export. Generate these numbers from the run that produced the subm
 If your policy selects fewer than capacity, keep the capacity cutoff in the table and explain
 the difference using your held-out results.
 
+### Make the submitted calculations checkable
+
+Use the MLflow run ID to connect each candidate in `outputs/runs.csv` to its rows in
+`outputs/holdout_predictions.csv`. The holdout export records the case ID, score, final
+selection flag and actual label for every eligible case. Make the report's confusion
+counts, precision and recall agree with those flags and labels. Show how the scores at
+the capacity cutoff, ties and selected counts agree with both prediction exports and
+the decision in your notebook. All evidence for these checks goes in the existing
+submission files.
+
 ### Reproduce the submitted results
 
 1. Read fixed versions of both supplied tables. In Catalog Explorer, a Delta table's History
@@ -170,7 +180,7 @@ the difference using your held-out results.
    the input tables and can regenerate the outputs in a clean folder and a separate experiment.
 3. Under **Files and limits**, give the full source commit SHA, both input versions or snapshot
    identifiers, Python and package versions, the chosen run ID, and the steps/settings needed
-   for a trainer to replay. Commit the report and exports. Check on GitHub that the bytes of
+   to reproduce the run. Commit the report and exports. Check on GitHub that the bytes of
    `notebook.py` are identical at the source and final submission commits. If you change the
    notebook, repeat from step 2. A replay may create new run IDs; match the two candidates by
    run name, then compare the cases, scores, flags and metrics.
