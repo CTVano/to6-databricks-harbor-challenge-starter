@@ -251,7 +251,82 @@ display(pd.DataFrame({"feature": list(evidence),
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Stage 3: train, flag at capacity, and log two candidates
+# ---- Stage 3: train and record two candidates (outcome 3, rules 5-7) ----
+import mlflow
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.metrics import confusion_matrix
+
+mlflow.set_experiment(EXPERIMENT)
+
+TIE_RULE = ("score high to low; equal scores: higher deduction_to_agi first; "
+            "still equal: return_id ascending")
+
+def capacity_flags(X, scores):
+    """Rule 7: flag 4 of every 100 scored returns, breaking ties at the cut by TIE_RULE.
+
+    Returns the returns in list order (with rank and selected 0/1) and a summary for the check table.
+    """
+    n = len(X)
+    assert n % 100 == 0, "capacity is counted in whole hundreds here"
+    capacity = n * 4 // 100
+    frame = pd.DataFrame({"return_id": X.index, "change_score": scores,
+                          "deduction_to_agi": X["deduction_to_agi"].to_numpy()})
+    frame = frame.sort_values(["change_score", "deduction_to_agi", "return_id"],
+                              ascending=[False, False, True], kind="mergesort").reset_index(drop=True)
+    cutoff = frame["change_score"].iloc[capacity - 1]
+    frame["rank"] = np.arange(1, n + 1)
+    frame["selected"] = (frame["rank"] <= capacity).astype(int)
+    summary = {"batch_size": n, "capacity": capacity, "capacity_cutoff": float(cutoff),
+               "n_above_cutoff": int((frame["change_score"] > cutoff).sum()),
+               "n_at_cutoff": int((frame["change_score"] == cutoff).sum()),
+               "n_flagged": int(frame["selected"].sum())}
+    assert summary["n_flagged"] == capacity, "the list must never exceed capacity"
+    return frame.drop(columns="deduction_to_agi"), summary
+
+def flag_metrics(y_true, selected):
+    tn, fp, fn, tp = confusion_matrix(y_true, selected, labels=[0, 1]).ravel()
+    return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp),
+            "precision": tp / (tp + fp) if tp + fp else 0.0,
+            "recall": tp / (tp + fn) if tp + fn else 0.0,
+            "accuracy": (tp + tn) / len(y_true)}
+
+CANDIDATE_SPECS = {
+    "logistic_regression": (Pipeline([("scale", StandardScaler()),
+                                      ("model", LogisticRegression(random_state=SEED))]),
+                            "StandardScaler + LogisticRegression defaults, random_state=SEED"),
+    "decision_tree": (DecisionTreeClassifier(max_depth=5, random_state=SEED),
+                      "DecisionTreeClassifier max_depth=5, other defaults, random_state=SEED"),
+}
+
+candidates = {}
+for run_name, (model, settings) in CANDIDATE_SPECS.items():
+    with mlflow.start_run(run_name=run_name) as run:
+        model.fit(X_train, y_train)                  # rule 5: 2020-2022 only, scaler included
+        scores = model.predict_proba(X_2023)[:, 1]   # probability of change
+        scored, summary = capacity_flags(X_2023, scores)
+        scored["actual_change"] = y_2023.loc[scored["return_id"]].to_numpy()
+        metrics = flag_metrics(scored["actual_change"], scored["selected"])
+        mlflow.log_params({
+            "model_type": run_name, "settings": settings, "seed": SEED,
+            "features": ",".join(FEATURES), "withholding_fill": WITHHOLDING_FILL,
+            "train_split": "tax years 2020-2022, closed results", "train_rows": len(X_train),
+            "holdout_split": "tax year 2023, closed results", "holdout_rows": len(X_2023),
+            "measure": "confusion counts, precision and recall of final flags at capacity (4 per 100)",
+            "cutoff_policy": "full capacity", "tie_rule": TIE_RULE,
+            "input_versions": f"closed_returns v{CLOSED_VERSION}, new_returns v{NEW_VERSION}",
+        })
+        mlflow.log_metrics({**metrics, **{k: v for k, v in summary.items()}})
+        candidates[run_name] = {"model": model, "run_id": run.info.run_id,
+                                "scored_2023": scored, "summary_2023": summary, "metrics": metrics}
+
+comparison = pd.DataFrame({name: {**c["metrics"], **c["summary_2023"]} for name, c in candidates.items()}).T
+comparison["beats_baseline_accuracy"] = comparison["accuracy"] > baseline["baseline_accuracy"]
+print("Baseline accuracy to beat:", baseline["baseline_accuracy"])
+display(comparison.reset_index(names="candidate"))
 
 # COMMAND ----------
 
@@ -275,6 +350,29 @@ def export_candidate_runs(first_run_id, second_run_id):
         rows.append(row)
     OUTPUTS.mkdir(exist_ok=True)
     pd.DataFrame(rows).to_csv(OUTPUTS / "runs.csv", index=False)
+
+# COMMAND ----------
+
+# DBTITLE 1,Export the two runs and compare them from MLflow
+# Write outputs/runs.csv from this execution's two runs, then compare the candidates from what the runs recorded.
+export_candidate_runs(candidates["logistic_regression"]["run_id"], candidates["decision_tree"]["run_id"])
+
+runs = pd.read_csv(OUTPUTS / "runs.csv")
+assert not runs.astype(str).apply(lambda s: s.str.contains(workspace_user, regex=False)).any().any(), \
+    "runs.csv must not hold the user name"
+assert not runs.astype(str).apply(lambda s: s.str.contains("/Users/", regex=False)).any().any(), \
+    "runs.csv must not hold a notebook path"
+shown = ["run_name", "run_id", "metrics.tn", "metrics.fp", "metrics.fn", "metrics.tp",
+         "metrics.precision", "metrics.recall", "metrics.accuracy"]
+recorded = runs[shown].copy()
+recorded["baseline_accuracy"] = baseline["baseline_accuracy"]
+display(recorded)
+
+# COMMAND ----------
+
+# DBTITLE 1,Comparing the two candidates
+# MAGIC %md
+# MAGIC Logistic Regression performed better than the baseline at 0.915.  The Decision Tree did not perform better than the baseline at 0.899.  In this training the logistic regression is the stronger model with a higher accuracy than baseline and 25 of 40 flagged which is more than 20 of 40 required.
 
 # COMMAND ----------
 
