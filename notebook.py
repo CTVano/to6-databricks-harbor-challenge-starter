@@ -537,4 +537,45 @@ def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Stage 7: check table for SUBMISSION.md
+# ---- Check table for SUBMISSION.md, counted from the exported files of this run ----
+def md_table(df):
+    """Render a small DataFrame as a markdown table to paste into SUBMISSION.md."""
+    lines = ["| " + " | ".join(map(str, df.columns)) + " |", "| " + " | ".join(["---"] * len(df.columns)) + " |"]
+    lines += ["| " + " | ".join(map(str, row)) + " |" for row in df.itertuples(index=False)]
+    return "\n".join(lines)
+
+baseline_check = pd.DataFrame([{
+    "majority class": baseline["majority_class"],
+    "learned on (tax years)": "2020-2022", "learned on (eligible rows)": baseline["learned_on_eligible_rows"],
+    "measured on (tax years)": "2023", "measured on (eligible rows)": baseline["measured_on_eligible_rows"],
+    "baseline accuracy": baseline["baseline_accuracy"],
+}])
+
+def list_check(label, run_id, scores, selected):
+    capacity = len(scores) * 4 // 100
+    cutoff = scores.sort_values(ascending=False).iloc[capacity - 1]
+    return {"batch": label, "run_id": run_id, "batch size": len(scores), "capacity": capacity,
+            "capacity-score cutoff": f"{cutoff:.6f}", "strictly above": int((scores > cutoff).sum()),
+            "equal to cutoff": int((scores == cutoff).sum()), "flagged": int(selected.sum())}
+
+holdout_file = pd.read_csv(OUTPUTS / "holdout_predictions.csv")
+list_file = pd.read_csv(OUTPUTS / "new_returns_list.csv")
+list_rows = []
+for name, c in candidates.items():
+    rows = holdout_file[holdout_file["run_id"] == c["run_id"]]
+    list_rows.append(list_check(f"2023 holdout, {name}", c["run_id"], rows["change_score"], rows["selected"]))
+list_rows.append(list_check(f"2024 new, {CHOSEN}", CHOSEN_RUN_ID, list_file["change_score"], list_file["selected"]))
+list_check_table = pd.DataFrame(list_rows)
+
+# The counts from the files must agree with the decision made in Stages 3 and 4.
+expected = [c["summary_2023"] for c in candidates.values()] + [summary_2024]
+for got, want in zip(list_rows, expected):
+    assert (got["batch size"], got["strictly above"], got["equal to cutoff"], got["flagged"]) == \
+           (want["batch_size"], want["n_above_cutoff"], want["n_at_cutoff"], want["n_flagged"]), got["batch"]
+    assert got["flagged"] <= got["capacity"], "a list exceeds capacity"
+
+display(baseline_check)
+display(list_check_table)
+print(md_table(baseline_check), "\n")
+print(md_table(list_check_table))
