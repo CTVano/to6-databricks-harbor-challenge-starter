@@ -155,7 +155,92 @@ print("The baseline accuracy to beat is no change which scored 90.5% of the 1,00
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Feature choices and reasons
+# MAGIC %md
+# MAGIC ### What the model may learn from
+# MAGIC
+# MAGIC **Left out:** `return_id`, `filer_zip`, `synthetic_group`, `posted_adjustment_amt`, `tax_year`, `exam_result`.
+# MAGIC
+# MAGIC * `return_id` is only an id and is not valuable for measure.
+# MAGIC * `filer_zip` would leak data.
+# MAGIC * `synthetic_group` is not allowed as a feature based on requirement rule 3.
+# MAGIC * `posted_adjustment_amt` is not known when a new return is scored.
+# MAGIC * `tax_year` will be excluded as a feature because it will include years outside the scope. It would include 2024 and we are looking at 2020-2022. It only described a calendar and isn't needed for the model.
+# MAGIC * `exam_result` is the label the model predicts.
+# MAGIC
+# MAGIC **Kept:** these could provide information on change rates and they are known when a new return is scored.
+# MAGIC
+# MAGIC | Feature | Source field | Reason | When it is known |
+# MAGIC | --- | --- | --- | --- |
+# MAGIC | `wages_amt` | `wages_amt`, Form 1040 body | could provide information on change rates | when filed |
+# MAGIC | `wages_prior_year_amt` | `wages_prior_year_amt`, previous year's Form 1040 body | could provide information on change rates | before this year's return is filed |
+# MAGIC | `agi_amt` | `agi_amt`, Form 1040 body | could provide information on change rates | when filed |
+# MAGIC | `deduction_amt` | `deduction_amt`, Form 1040 body | could provide information on change rates | when filed |
+# MAGIC | `total_tax_amt` | `total_tax_amt`, Form 1040 body | could provide information on change rates | when filed |
+# MAGIC | `withholding_amt` | `withholding_amt`, Form 1040 body; empty filled with the 2020-2022 median | could provide information on change rates | when filed |
+# MAGIC | `withholding_missing` | 1 where `withholding_amt` is empty, else 0 | keeps a missing amount and a true zero different | when filed |
+# MAGIC | `prior_year_amended` | `prior_year_amended`, the group's filing records | could provide information on change rates | before this year's return is filed |
+# MAGIC | `deduction_to_agi` | `deduction_amt` ÷ `agi_amt` | has the chance to provide the greatest change for the model | when filed |
+
+# COMMAND ----------
+
+# DBTITLE 1,Stage 2: build the feature tables
+# ---- Stage 2: choose what the model may learn from (outcome 2, rules 1-3) ----
+RAW_FEATURES = ["wages_amt", "wages_prior_year_amt", "agi_amt", "deduction_amt",
+                "total_tax_amt", "withholding_amt", "prior_year_amended"]
+FEATURES = RAW_FEATURES + ["withholding_missing", "deduction_to_agi"]
+EXCLUDED = ["return_id", "filer_zip", "synthetic_group", "posted_adjustment_amt", "tax_year", "exam_result"]
+assert not set(FEATURES) & set(EXCLUDED), "an excluded column is in the features"
+
+# Evidence for leaving out posted_adjustment_amt: it is only written when a case closes.
+display(pd.crosstab(closed["exam_result"].fillna("(empty)"), closed["posted_adjustment_amt"] != 0)
+          .rename(columns={False: "posted = 0", True: "posted != 0"}).reset_index())
+print("New 2024 returns with a posted adjustment:", int((new["posted_adjustment_amt"] != 0).sum()), "of", len(new))
+
+# Missing withholding: fill with a value learned from 2020-2022 only (rule 5), and flag it,
+# so a missing amount and a true zero stay different.
+WITHHOLDING_FILL = float(train_rows["withholding_amt"].median())
+assert (closed["agi_amt"] > 0).all() and (new["agi_amt"] > 0).all(), "deduction_to_agi needs agi_amt > 0"
+
+def build_features(rows):
+    """Feature table for the given returns, indexed by return_id, columns in FEATURES order."""
+    X = rows.set_index("return_id")[RAW_FEATURES].astype(float)
+    X["withholding_missing"] = X["withholding_amt"].isna().astype(int)
+    X["withholding_amt"] = X["withholding_amt"].fillna(WITHHOLDING_FILL)
+    X["deduction_to_agi"] = X["deduction_amt"] / X["agi_amt"]
+    return X[FEATURES]
+
+X_train, y_train = build_features(train_rows), train_rows.set_index("return_id")["label"]
+X_2023, y_2023 = build_features(holdout_rows), holdout_rows.set_index("return_id")["label"]
+X_2024 = build_features(new)
+# synthetic_group stays beside the features, for the Stage 5 group question only (rule 3).
+group_2023 = holdout_rows.set_index("return_id")["synthetic_group"]
+group_2024 = new.set_index("return_id")["synthetic_group"]
+
+for name, X in {"X_2023": X_2023, "X_2024": X_2024}.items():
+    assert list(X.columns) == list(X_train.columns), f"{name} columns differ from X_train"
+for X in (X_train, X_2023, X_2024):
+    assert X.index.is_unique and not X.isna().any().any(), "duplicate return_id or empty value left"
+assert X_train.index.equals(y_train.index) and X_2023.index.equals(y_2023.index)
+
+print("Withholding fill (2020-2022 median):", WITHHOLDING_FILL)
+display(pd.DataFrame({
+    "split": ["train 2020-2022", "holdout 2023", "new 2024"],
+    "rows": [len(X_train), len(X_2023), len(X_2024)],
+    "withholding missing": [int(X["withholding_missing"].sum()) for X in (X_train, X_2023, X_2024)],
+    "withholding true zero": [int(((X["withholding_amt"] == 0) & (X["withholding_missing"] == 0)).sum())
+                              for X in (X_train, X_2023, X_2024)],
+}))
+
+# Evidence for the reasons: change rate by fifth of each feature, 2020-2022 only (2023 untouched).
+evidence = {}
+for col in FEATURES:
+    present = X_train["withholding_missing"] == 0 if col == "withholding_amt" else slice(None)
+    values, labels = X_train.loc[present, col], y_train.loc[present]
+    bands = values if values.nunique() <= 2 else pd.qcut(values, 5, labels=False, duplicates="drop")
+    evidence[col] = labels.groupby(bands).mean().round(3).tolist()
+display(pd.DataFrame({"feature": list(evidence),
+                      "change rate, lowest to highest band": [str(v) for v in evidence.values()]}))
 
 # COMMAND ----------
 
