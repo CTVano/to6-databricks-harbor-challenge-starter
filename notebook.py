@@ -76,7 +76,76 @@ assert practice_result == {"connection_check": 1}
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Stage 0 and 1: pin inputs and know the label
+# ---- Stage 0: read fixed versions of both inputs (reproducibility) ----
+import sys
+import numpy as np
+import pandas as pd
+import sklearn, mlflow, shap
+
+CLOSED_VERSION = 34  # Catalog Explorer > closed_returns > History, checked 2026-12-04
+NEW_VERSION = 13     # Catalog Explorer > new_returns > History, checked 2026-12-04
+SEED = 42            # one seed for every random step in this notebook
+
+def read_pinned(table_name, version):
+    """Read one Delta version of a table, in a fixed row order, as pandas."""
+    df = spark.read.option("versionAsOf", version).table(table_name).orderBy("return_id")
+    return df.toPandas().reset_index(drop=True)
+
+closed = read_pinned(CLOSED_TABLE, CLOSED_VERSION)
+new = read_pinned(NEW_TABLE, NEW_VERSION)
+assert closed["return_id"].is_unique and new["return_id"].is_unique, "return_id must be unique"
+assert len(new) == 500, "new_returns should hold 500 returns"
+
+print("Inputs:", {CLOSED_TABLE: CLOSED_VERSION, NEW_TABLE: NEW_VERSION},
+      "rows:", {"closed": len(closed), "new": len(new)})
+print("Versions:", {"python": sys.version.split()[0], "pandas": pd.__version__, "numpy": np.__version__,
+                    "scikit-learn": sklearn.__version__, "mlflow": mlflow.__version__, "shap": shap.__version__})
+
+# ---- Stage 1: know the group's result (outcome 1, rule 4) ----
+# exam_result records a closed examination's result: 'change' or 'no change'.
+# Empty means the examination had not closed when the extract was made: neither outcome.
+assert set(closed["exam_result"].dropna()) == {"change", "no change"}, "unexpected label values"
+
+# Count every value, empty included, per tax year, before any training.
+label_counts = pd.crosstab(closed["tax_year"], closed["exam_result"].fillna("(empty)"), margins=True, margins_name="total")
+display(label_counts.reset_index())
+
+# Eligible rows: only closed results; 1 = change, 0 = no change.
+eligible = closed[closed["exam_result"].notna()].copy()
+eligible["label"] = (eligible["exam_result"] == "change").astype(int)
+
+TRAIN_YEARS = [2020, 2021, 2022]   # rule 5: learn
+HOLDOUT_YEARS = [2023]             # rule 5: judge
+train_rows = eligible[eligible["tax_year"].isin(TRAIN_YEARS)]
+holdout_rows = eligible[eligible["tax_year"].isin(HOLDOUT_YEARS)]
+
+# Baseline: the majority class learned on 2020-2022, its accuracy measured on 2023.
+majority_label = int(train_rows["label"].mode()[0])
+baseline_accuracy = float((holdout_rows["label"] == majority_label).mean())
+baseline = {
+    "majority_class": "change" if majority_label == 1 else "no change",
+    "learned_on_years": TRAIN_YEARS, "learned_on_eligible_rows": len(train_rows),
+    "measured_on_years": HOLDOUT_YEARS, "measured_on_eligible_rows": len(holdout_rows),
+    "baseline_accuracy": round(baseline_accuracy, 4),
+}
+print("Empty results excluded:", int(closed["exam_result"].isna().sum()))
+print("Change rate, train:", round(train_rows["label"].mean(), 4), "holdout:", round(holdout_rows["label"].mean(), 4))
+print("Baseline every candidate must beat:", baseline)
+
+# COMMAND ----------
+
+print("exam_result is the result of the examination: change or no change.  It is empty if the examination has not closed.  A result is a closed examination's result.")
+
+print("The baseline accuracy to beat is no change which scored 90.5% of the 1,000 eligible 2023 returns.")
+
+# COMMAND ----------
+
+# DBTITLE 1,What the label records
+# MAGIC %md
+# MAGIC exam_result is the result of the examination: change or no change.  It is empty if the examination has not closed.  A result is a closed examination's result.
+# MAGIC
+# MAGIC The baseline accuracy to beat is no change which scored 90.5% of the 1,000 eligible 2023 returns.
 
 # COMMAND ----------
 
