@@ -382,7 +382,69 @@ display(recorded)
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Which error costs more, and the chosen list
+# MAGIC %md
+# MAGIC **Candidate:** Logistic Regression is the candidate model to choose as it had better results than the decision tree with accuracy and flagged results.
+# MAGIC
+# MAGIC **Which error costs more:** The false positive costs more.  A shorter list doesn't reduce false positives in a meaninful way.  Cutting to 30 saves 6 no-change exams (36 examiner hours) but misses 4 more changes, and cutting to 20 misses 12 more. At 40, 62.5% of exams still find a change, against a 9.5% change rate overall, and Harbor's capacity is 40 either wa
+# MAGIC
+# MAGIC **Ties:** The group should use deduction_to_agi to break a tie.
+# MAGIC
+# MAGIC **List length:** List should be 40 as a shorter list doesn't meaninfully improve results.
+
+# COMMAND ----------
+
+# DBTITLE 1,Stage 4: set the list and write the prediction exports
+# ---- Stage 4: set the group's list (outcome 4, rule 7) ----
+CHOSEN = "logistic_regression"
+chosen = candidates[CHOSEN]
+CHOSEN_RUN_ID = chosen["run_id"]
+
+# Both candidates' final 2023 flags at full capacity (from Stage 3).
+display(comparison[["tp", "fp", "fn", "tn", "precision", "recall", "accuracy"]].reset_index(names="candidate"))
+
+# Evidence for the list length: what a shorter list would change on 2023 (rule 7). Kept list = capacity.
+total_changes = int(y_2023.sum())
+shorter = []
+for name, c in candidates.items():
+    s = c["scored_2023"]
+    for k in (10, 20, 30, c["summary_2023"]["capacity"]):
+        tp = int(s["actual_change"].iloc[:k].sum())
+        shorter.append({"candidate": name, "list_size": k, "tp": tp, "fp": k - tp, "fn": total_changes - tp,
+                        "precision": round(tp / k, 3), "recall": round(tp / total_changes, 3),
+                        "examiner_hours_on_no_change": (k - tp) * 6})
+display(pd.DataFrame(shorter))
+
+# outputs/holdout_predictions.csv: every eligible 2023 return, for each candidate, from the evaluated arrays.
+holdout_predictions = pd.concat(
+    [c["scored_2023"].assign(run_id=c["run_id"]) for c in candidates.values()], ignore_index=True
+)[["run_id", "return_id", "change_score", "selected", "actual_change"]]
+holdout_predictions.to_csv(OUTPUTS / "holdout_predictions.csv", index=False)
+
+# Score the 2024 returns with the chosen candidate; same capacity rule and tie rule.
+scores_2024 = chosen["model"].predict_proba(X_2024)[:, 1]
+list_2024, summary_2024 = capacity_flags(X_2024, scores_2024)
+list_2024[["return_id", "change_score", "selected"]].to_csv(OUTPUTS / "new_returns_list.csv", index=False)
+
+# Check the files on disk against what the runs recorded.
+saved_holdout = pd.read_csv(OUTPUTS / "holdout_predictions.csv")
+saved_list = pd.read_csv(OUTPUTS / "new_returns_list.csv")
+runs_saved = pd.read_csv(OUTPUTS / "runs.csv").set_index("run_id")
+for run_id, rows in saved_holdout.groupby("run_id"):
+    sel, act = rows["selected"], rows["actual_change"]
+    counts = {"tn": int(((sel == 0) & (act == 0)).sum()), "fp": int(((sel == 1) & (act == 0)).sum()),
+              "fn": int(((sel == 0) & (act == 1)).sum()), "tp": int(((sel == 1) & (act == 1)).sum())}
+    assert all(counts[k] == int(runs_saved.loc[run_id, f"metrics.{k}"]) for k in counts), f"{run_id} differs from runs.csv"
+    assert len(rows) == len(X_2023) and rows["return_id"].is_unique
+assert len(saved_list) == len(X_2024) and saved_list["return_id"].is_unique
+assert saved_list["selected"].sum() <= summary_2024["capacity"], "2024 list exceeds capacity"
+
+print("Chosen candidate:", CHOSEN, "run ID:", CHOSEN_RUN_ID)
+print("2023 list (chosen):", chosen["summary_2023"])
+print("2024 list:", summary_2024)
+print("holdout_predictions.csv rows:", len(saved_holdout), "| new_returns_list.csv rows:", len(saved_list),
+      "flagged:", int(saved_list["selected"].sum()))
+display(list_2024.head(summary_2024["capacity"]))
 
 # COMMAND ----------
 
